@@ -1,42 +1,31 @@
 package com.redstar.hyperos.wifi
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
-import android.os.Bundle
 
-/**
- * Shared state between the module UI and the hooked SystemUI / Settings processes.
- *
- * State travels through [ModuleContentProvider] (our own app, no caller identity checks)
- * because the platform Settings provider rejects the calling identity from SystemUI.
- */
+/** Only the module app writes preferences. Hosts read them through the provider. */
 object ModuleConfig {
-    /** Broadcast sent by the UI so hooked processes re-read the enabled flag. */
     const val ACTION_REFRESH = "com.redstar.hyperos.wifi.ACTION_REFRESH"
-
+    const val REFRESH_PERMISSION = "com.redstar.hyperos.wifi.permission.REFRESH"
+    private const val PREFS = "module_config"
+    private const val OPTIONS = "options"
     private val providerUri = Uri.parse("content://${ModuleContentProvider.AUTHORITY}")
 
-    private fun call(context: Context, method: String, value: Int? = null): Int? =
-        runCatching {
-            val extras = Bundle().apply { value?.let { putInt("value", it) } }
-            context.contentResolver.call(providerUri, method, null, extras)?.getInt("value")
-        }.getOrNull()
-
-    fun isEnabled(context: Context): Boolean = (call(context, "get_enabled") ?: 1) == 1
-
-    fun setEnabled(context: Context, enabled: Boolean): Boolean {
-        val result = call(context, "set_enabled", if (enabled) 1 else 0)
-        return result != null && ((result == 1) == enabled)
+    fun local(context: Context): ModuleOptions {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // 1.0.0 only stored an integer master switch.
+        val flags = prefs.getInt(OPTIONS, -1)
+        return if (flags == -1) ModuleOptions(enabled = prefs.getInt("enabled", 1) == 1)
+        else ModuleOptions.decode(flags)
     }
 
-    fun isHookActive(context: Context): Boolean = (call(context, "get_hook_active") ?: 0) == 1
-
-    fun markHookActive(context: Context) {
-        call(context, "set_hook_active")
+    fun save(context: Context, options: ModuleOptions) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt(OPTIONS, options.encode()).apply()
     }
 
-    fun notifyRefresh(context: Context) {
-        context.sendBroadcast(Intent(ACTION_REFRESH))
-    }
+    fun readFromHost(context: Context): ModuleOptions? = runCatching {
+        val result = context.contentResolver.call(providerUri, "get_options", null, null)
+        result?.getInt("value", -1)?.takeIf { it >= 0 }?.let(ModuleOptions::decode)
+    }.getOrNull()
 }

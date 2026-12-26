@@ -1,9 +1,14 @@
 package com.redstar.hyperos.wifi.hook
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.VibrationEffect
@@ -15,7 +20,10 @@ import android.view.View
 import android.view.MotionEvent
 import android.widget.CheckedTextView
 import android.widget.TextView
+import androidx.core.content.ContextCompat
+import com.redstar.hyperos.wifi.HookStatus
 import com.redstar.hyperos.wifi.ModuleConfig
+import com.redstar.hyperos.wifi.ModuleOptions
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 
@@ -45,6 +53,9 @@ class WifiEnhanceModule : XposedModule() {
     private var lastRefreshAt = 0L
     private var pendingLoaders: List<ClassLoader> = emptyList()
 
+    @Volatile
+    private var options = ModuleOptions(enabled = false)
+
     /** Set by the Settings long-press hook so the click path replays the stock action. */
     private val longPressOverride = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -66,28 +77,27 @@ class WifiEnhanceModule : XposedModule() {
 
     override fun onPackageLoaded(param: XposedModuleInterface.PackageLoadedParam) {
         Log.i(TAG, "onPackageLoaded pkg=${param.packageName} first=${param.isFirstPackage}")
-        when (param.packageName) {
+        val status = when (param.packageName) {
             TARGET_SYSTEMUI -> {
                 pendingLoaders = listOfNotNull(param.defaultClassLoader).distinct()
-                hookControlCenterTile()
-                hookControlCenterPanel()
+                HookStatus.installed(hookControlCenterTile(), hookControlCenterPanel())
             }
             TARGET_SETTINGS -> {
                 pendingLoaders = listOfNotNull(param.defaultClassLoader).distinct()
-                hookSettingsClicks()
-                hookSettingsDetailIp()
+                HookStatus.installed(hookSettingsClicks(), hookSettingsDetailIp())
             }
             else -> return
         }
 
         // Context resolution touches ActivityThread/PackageManager which re-enters
         // onPackageLoaded during classloader creation, so defer it to the main looper.
-        val initial = hostContext()
-        hostContext = initial
-        if (initial != null) {
-            Handler(initial.mainLooper).post { postSetup(hostContext() ?: initial) }
-        } else {
-            Log.w(TAG, "no host context")
+        val packageName = param.packageName
+        Handler(android.os.Looper.getMainLooper()).post {
+            val context = hostContext() ?: return@post
+            hostContext = context
+            reloadOptions(context)
+            runCatching { registerRefreshReceiver(context, packageName, status) }
+                .onFailure { Log.w(TAG, "refresh receiver unavailable, falling back to polling", it) }
         }
     }
 
@@ -96,16 +106,16 @@ class WifiEnhanceModule : XposedModule() {
      * the radio and `handleSecondaryClick` (long-press) opens the WLAN panel. Intercept the
      * click only while connected: disconnect the network and keep the radio on.
      */
-    private fun hookControlCenterTile() {
-        runCatching {
+    private fun hookControlCenterTile(): Boolean {
+        return runCatching {
             val loader = pendingLoaders.first()
             val clazz = Class.forName(TILE_CLASS, false, loader)
             val expandable = Class.forName(EXPANDABLE_CLASS, false, loader)
             val method = clazz.getDeclaredMethod("handleClick", expandable)
             Log.i(TAG, "resolved $clazz#${method.name}")
             hook(method).intercept { chain ->
-                refreshEnabledIfStale()
-                if (enabled && isWifiConnectedNow()) {
+                refreshOptionsIfStale()
+                if (options.tileActive && isWifiConnectedNow()) {
                     runCatching { disconnectWifi() }
                         .onFailure { Log.w(TAG, "tile disconnect failed", it) }
                     Log.i(TAG, "tile tap -> disconnect")
@@ -113,8 +123,7 @@ class WifiEnhanceModule : XposedModule() {
                     chain.proceed()
                 }
             }
-            Log.i(TAG, "control center hook installed enabled=$enabled")
-        }.onFailure { Log.e(TAG, "control center hook failed", it) }
+        }.onFailure { Log.e(TAG, "control center hook failed", it) }.isSuccess
     }
 
     /**
@@ -124,8 +133,8 @@ class WifiEnhanceModule : XposedModule() {
      * implementations route through it). Intercept it and disconnect instead while
      * connected; unconnected entries keep the stock connect flow.
      */
-    private fun hookControlCenterPanel() {
-        runCatching {
+    private fun hookControlCenterPanel(): Boolean {
+        return runCatching {
             val loader = pendingLoaders.first()
             val controllerClass = Class.forName(PANEL_CONTROLLER_CLASS, false, loader)
             val launch = controllerClass.getDeclaredMethod(
@@ -134,8 +143,8 @@ class WifiEnhanceModule : XposedModule() {
                 String::class.java,
             )
             hook(launch).intercept { chain ->
-                refreshEnabledIfStale()
-                if (enabled) {
+                refreshOptionsIfStale()
+                if (options.tileActive && isWifiConnectedNow()) {
                     Log.i(TAG, "panel connected entry tap -> disconnect (details path)")
                     runCatching { disconnectWifi() }
                         .onFailure { Log.w(TAG, "panel disconnect failed", it) }
@@ -151,12 +160,12 @@ class WifiEnhanceModule : XposedModule() {
             val itemField = rowClickClass.getDeclaredField("\$item").apply { isAccessible = true }
             val rowOnClick = rowClickClass.getDeclaredMethod("onClick", View::class.java)
             hook(rowOnClick).intercept { chain ->
-                refreshEnabledIfStale()
+                refreshOptionsIfStale()
                 val item = runCatching { itemField.get(chain.thisObject) }.getOrNull()
                 val selected = runCatching {
                     item?.javaClass?.getField("selected")?.getBoolean(item)
                 }.getOrNull() == true
-                if (enabled && selected) {
+                if (options.tileActive && selected) {
                     Log.i(TAG, "panel connected entry tap -> disconnect (row)")
                     runCatching { disconnectWifi() }
                         .onFailure { Log.w(TAG, "panel disconnect failed", it) }
@@ -176,8 +185,8 @@ class WifiEnhanceModule : XposedModule() {
                 val connectedRowUp = view != null && action == MotionEvent.ACTION_UP &&
                     view.contentDescription?.contains("已连接") == true
                 if (connectedRowUp) {
-                    refreshEnabledIfStale()
-                    if (enabled) {
+                    refreshOptionsIfStale()
+                    if (options.tileActive) {
                         Log.i(TAG, "panel connected row tap -> disconnect")
                         runCatching { disconnectWifi() }
                             .onFailure { Log.w(TAG, "panel disconnect failed", it) }
@@ -189,8 +198,7 @@ class WifiEnhanceModule : XposedModule() {
                     chain.proceed()
                 }
             }
-            Log.i(TAG, "panel hook installed enabled=$enabled")
-        }.onFailure { Log.e(TAG, "panel hook failed", it) }
+        }.onFailure { Log.e(TAG, "panel hook failed", it) }.isSuccess
     }
 
     /**
@@ -199,18 +207,19 @@ class WifiEnhanceModule : XposedModule() {
      * stock action on long-press, detected from the press duration measured by the touch
      * dispatch hook below (the entry card never reports a view long-click).
      */
-    private fun hookSettingsClicks() {
-        runCatching {
+    private fun hookSettingsClicks(): Boolean {
+        return runCatching {
             val loader = pendingLoaders.first()
             val fragmentClass = Class.forName(SETTINGS_FRAGMENT_CLASS, false, loader)
-            val entryClass = Class.forName(ENTRY_PREFERENCE_CLASS, false, loader)
             val preferenceClass = Class.forName(PREFERENCE_CLASS, false, loader)
 
             val handleClick = fragmentClass.getDeclaredMethod("miuiHandleClick", preferenceClass)
             hook(handleClick).intercept { chain ->
-                refreshEnabledIfStale()
+                refreshOptionsIfStale()
                 val pref = chain.getArg(0)
-                if (enabled && pref != null && isEntryPreference(pref) && isEntryConnected(pref)) {
+                val entry = pref?.takeIf { isEntryPreference(it) }
+                val connected = entry != null && isEntryConnected(entry)
+                if (options.gesturesActive && entry != null && connected) {
                     if (suppressNextClick.getAndSet(false)) {
                         // The long-press already opened the stock action while the finger
                         // was held; swallow the release click.
@@ -223,14 +232,14 @@ class WifiEnhanceModule : XposedModule() {
                         chain.proceed()
                     } else {
                         Log.i(TAG, "settings tap -> disconnect")
-                        runCatching { disconnectFrom(pref) }
+                        runCatching { disconnectFrom(entry) }
                             .onFailure { Log.w(TAG, "settings disconnect failed", it) }
                         true
                     }
                 } else {
-                    if (enabled && pref != null && isEntryPreference(pref)) {
+                    if (options.autoJoinManaged && entry != null && !connected) {
                         // Manual reconnect: undo the auto-join suppression a tap applied.
-                        restoreAutoJoinForEntry(pref)
+                        restoreAutoJoinForEntry(entry)
                     }
                     chain.proceed()
                 }
@@ -244,12 +253,12 @@ class WifiEnhanceModule : XposedModule() {
             val onLongClick = Class.forName(ENTRY_PREFERENCE_CLASS, false, pendingLoaders.first())
                 .getMethod("onLongClick", View::class.java)
             hook(onLongClick).intercept { chain ->
-                refreshEnabledIfStale()
+                refreshOptionsIfStale()
                 val pref = chain.thisObject
                 val view = chain.getArg(0) as? View
-                if (enabled && pref != null && isEntryConnected(pref) && view != null) {
+                if (options.gesturesActive && pref != null && isEntryConnected(pref) && view != null) {
                     fireDetectedLongPress(view)
-                } else if (enabled && pref != null && isEntryConnected(pref)) {
+                } else if (options.gesturesActive && pref != null && isEntryConnected(pref)) {
                     longPressOverride.set(true)
                 }
                 chain.proceed()
@@ -278,7 +287,8 @@ class WifiEnhanceModule : XposedModule() {
                     // Connected-entry rows mark 已连接 in contentDescription; schedule a
                     // detection-time check so the stock action opens while held.
                     val row = view?.let { highestConnectedAncestor(it) }
-                    if (row != null && enabled) {
+                    if (row != null) refreshOptionsIfStale()
+                    if (row != null && options.gesturesActive) {
                         row.postDelayed({
                             val down = lastPressDownAt.get()
                             if (down != -1L &&
@@ -305,20 +315,19 @@ class WifiEnhanceModule : XposedModule() {
             }.getOrElse { ANDROID_ID_SUMMARY_FALLBACK }
             hook(onBindViewHolder).intercept { chain ->
                 chain.proceed()
+                refreshOptionsIfStale()
                 val pref = chain.thisObject
                 val holder = chain.getArg(0)
                 val connected = pref != null &&
                     (isEntryConnected(pref) || matchesCurrentNetwork(pref))
-                if (enabled && connected) {
+                if (options.gesturesActive && connected) {
                     val itemView = holder?.let { memberView(it, "itemView", "getItemView", "getView") }
-                        ?: pref?.let { memberView(it, "itemView", "getItemView") }
+                        ?: memberView(pref, "itemView", "getItemView")
                     val textView = summaryTextViewOf(itemView, summaryId)
-                    Log.i(TAG, "summary set pref=${pref?.javaClass?.simpleName} itemView=${itemView?.javaClass?.simpleName} textView=${textView != null} id=$summaryId")
                     textView?.setText(SHARE_HINT_TEXT)
                 }
             }
-            Log.i(TAG, "settings hooks installed enabled=$enabled")
-        }.onFailure { Log.e(TAG, "settings hooks failed", it) }
+        }.onFailure { Log.e(TAG, "settings hooks failed", it) }.isSuccess
     }
 
     /**
@@ -327,8 +336,8 @@ class WifiEnhanceModule : XposedModule() {
      * their own line (IPv4 first), and keep the cell's value TextView multi-line instead
      * of the forced single-line/marquee style.
      */
-    private fun hookSettingsDetailIp() {
-        runCatching {
+    private fun hookSettingsDetailIp(): Boolean {
+        return runCatching {
             val loader = pendingLoaders.first()
             val fragmentClass = Class.forName(SETTINGS_DETAIL_FRAGMENT_CLASS, false, loader)
             val formatIp = fragmentClass.getDeclaredMethod(
@@ -337,9 +346,9 @@ class WifiEnhanceModule : XposedModule() {
                 Class.forName("android.net.StaticIpConfiguration", false, ClassLoader.getSystemClassLoader()),
             )
             hook(formatIp).intercept { chain ->
-                refreshEnabledIfStale()
+                refreshOptionsIfStale()
                 val original = chain.proceed() as? CharSequence
-                if (enabled && original != null && original.isNotEmpty()) {
+                if (options.ipActive && !original.isNullOrEmpty()) {
                     splitIpLines(original.toString())
                 } else {
                     original
@@ -357,7 +366,7 @@ class WifiEnhanceModule : XposedModule() {
                 val tv = chain.thisObject as? TextView
                 val single = chain.getArg(0) as? Boolean ?: true
                 chain.proceed()
-                if (single && tv != null && isMultiline(tv)) {
+                if (options.ipActive && single && tv != null && isMultiline(tv)) {
                     tv.setSingleLine(false)
                     tv.setMaxLines(MAX_IP_LINES)
                     tv.setEllipsize(null)
@@ -367,12 +376,11 @@ class WifiEnhanceModule : XposedModule() {
             hook(setEllipsize).intercept { chain ->
                 val tv = chain.thisObject as? TextView
                 chain.proceed()
-                if (tv != null && chain.getArg(0) != null && isMultiline(tv)) {
+                if (options.ipActive && tv != null && chain.getArg(0) != null && isMultiline(tv)) {
                     tv.setEllipsize(null)
                 }
             }
-            Log.i(TAG, "settings detail ip hooks installed enabled=$enabled")
-        }.onFailure { Log.e(TAG, "settings detail ip hooks failed", it) }
+        }.onFailure { Log.e(TAG, "settings detail ip hooks failed", it) }.isSuccess
     }
 
     /** IPv4 first, then every IPv6 address, one per line. */
@@ -496,7 +504,7 @@ class WifiEnhanceModule : XposedModule() {
      * disconnect; otherwise it replays the stock action from [longPressOverride].
      */
     private fun fireDetectedLongPress(view: View) {
-        if (!enabled) return
+        if (!options.gesturesActive) return
         if (!pressFired.compareAndSet(false, true)) return
         subtleTick(view)
         longPressOverride.set(true)
@@ -524,8 +532,6 @@ class WifiEnhanceModule : XposedModule() {
         }.onFailure { Log.w(TAG, "subtle haptic failed", it) }
     }
 
-    /** HyperOS auto-reconnects ~1s after a disconnect; drop auto-join so the network
-     *  stays down until the user reconnects manually. */
     /** First public field among [names] of [obj] (field names differ across API levels). */
     private fun reflectField(obj: Any, vararg names: String): java.lang.reflect.Field? {
         var field: java.lang.reflect.Field? = null
@@ -548,12 +554,26 @@ class WifiEnhanceModule : XposedModule() {
             field.getBoolean(config)
         }.getOrNull()
 
+    // Executed only by Settings or SystemUI. Check the host's grant, not the module
+    // manifest: the dashboard must never request access to location or saved networks.
+    @SuppressLint("MissingPermission")
+    private fun savedNetworks(context: Context, wifi: WifiManager): List<WifiConfiguration> {
+        if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            return emptyList()
+        }
+        return try {
+            wifi.configuredNetworks.orEmpty()
+        } catch (_: SecurityException) {
+            emptyList()
+        }
+    }
+
     private fun suppressAutoReconnect(networkId: Int) {
-        if (networkId == -1) return
+        if (!options.autoJoinManaged || networkId == -1) return
         runCatching {
             val context = hostContext() ?: hostContext ?: return
             val wifi = context.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
-            val config = wifi.configuredNetworks?.firstOrNull { it.networkId == networkId } ?: return
+            val config = savedNetworks(context, wifi).firstOrNull { it.networkId == networkId } ?: return
             val autoJoinField = reflectField(config, "autoJoin", "allowAutojoin") ?: return
             if (autoJoinField.getBoolean(config)) {
                 autoJoinField.setBoolean(config, false)
@@ -571,12 +591,12 @@ class WifiEnhanceModule : XposedModule() {
                 ?: return
             val context = hostContext() ?: hostContext ?: return
             val wifi = context.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
-            val config = wifi.configuredNetworks?.firstOrNull {
+            val config = savedNetworks(context, wifi).firstOrNull {
                 readSsid(it) == ssid && readAutoJoin(it) == false
             } ?: return
             reflectField(config, "autoJoin", "allowAutojoin")?.setBoolean(config, true)
             wifi.updateNetwork(config)
-            Log.i(TAG, "auto-join restored for $ssid")
+            Log.i(TAG, "auto-join restored")
         }.onFailure { Log.w(TAG, "restore auto-join failed", it) }
     }
 
@@ -596,35 +616,31 @@ class WifiEnhanceModule : XposedModule() {
         suppressAutoReconnect(networkId)
     }
 
-    private fun postSetup(context: Context) {
-        runCatching { enabled = ModuleConfig.isEnabled(context) }
-            .onFailure { Log.e(TAG, "isEnabled failed", it) }
-        runCatching { ModuleConfig.markHookActive(context) }
-            .onFailure { Log.w(TAG, "markHookActive failed", it) }
-        Log.i(TAG, "settings applied enabled=$enabled")
-        runCatching { registerRefreshReceiver(context) }
-            .onFailure { Log.w(TAG, "refresh receiver unavailable, falling back to polling", it) }
+    private fun reloadOptions(context: Context): Boolean {
+        lastRefreshAt = SystemClock.uptimeMillis()
+        options = ModuleConfig.readFromHost(context) ?: return false
+        return true
     }
 
-    /** Poll the enabled flag at most once per REFRESH_TTL_MS (receiver may be unavailable). */
-    private fun refreshEnabledIfStale() {
-        val now = SystemClock.uptimeMillis()
-        if (now - lastRefreshAt < REFRESH_TTL_MS) return
-        lastRefreshAt = now
-        val context = hostContext() ?: hostContext ?: return
-        runCatching { enabled = ModuleConfig.isEnabled(context) }
-            .onFailure { Log.w(TAG, "poll failed", it) }
+    private fun refreshOptionsIfStale() {
+        if (SystemClock.uptimeMillis() - lastRefreshAt < REFRESH_TTL_MS) return
+        hostContext?.let(::reloadOptions)
     }
 
-    private fun registerRefreshReceiver(context: Context) {
+    private fun registerRefreshReceiver(context: Context, packageName: String, status: HookStatus) {
+        val isMainProcess = Application.getProcessName() == packageName
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
-                enabled = ModuleConfig.isEnabled(ctx)
-                Log.i(TAG, "refreshed enabled=$enabled")
+                // Other processes such as Settings:remote must not mask a missing main process.
+                if (reloadOptions(ctx) && isMainProcess && isOrderedBroadcast) {
+                    resultCode = status.resultCode
+                }
             }
         }
-        val filter = IntentFilter(ModuleConfig.ACTION_REFRESH)
-        context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+        ContextCompat.registerReceiver(
+            context, receiver, IntentFilter(ModuleConfig.ACTION_REFRESH),
+            ModuleConfig.REFRESH_PERMISSION, null, ContextCompat.RECEIVER_EXPORTED,
+        )
     }
 
     private fun hostContext(): Context? = runCatching {
@@ -663,8 +679,5 @@ class WifiEnhanceModule : XposedModule() {
         const val SUBTLE_TICK_MS = 25L
         const val SUBTLE_TICK_AMPLITUDE = 100
         const val MAX_IP_LINES = 6
-
-        @Volatile
-        private var enabled: Boolean = true
     }
 }

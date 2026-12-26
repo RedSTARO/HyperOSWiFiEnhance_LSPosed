@@ -6,12 +6,7 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
 
-/**
- * Small in-app key/value provider used to exchange state between the module UI and the
- * hooked SystemUI / Settings processes. Settings.* is unreliable from SystemUI (the
- * settings provider rejects the calling identity), so this provider (no caller checks)
- * carries the flags.
- */
+/** Read-only bridge. No network identifiers, device details or write methods are exported. */
 class ModuleContentProvider : ContentProvider() {
 
     override fun onCreate(): Boolean = true
@@ -28,27 +23,17 @@ class ModuleContentProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         val context = context ?: return null
-        val prefs = context.getSharedPreferences(PREFS, 0)
-        return when (method) {
-            "get_enabled" -> Bundle().apply { putInt("value", prefs.getInt(KEY_ENABLED, 1)) }
-            "set_enabled" -> {
-                val value = extras?.getInt("value") ?: 1
-                prefs.edit().putInt(KEY_ENABLED, value).apply()
-                Bundle().apply { putInt("value", value) }
-            }
-            "get_hook_active" -> Bundle().apply { putInt("value", prefs.getInt(KEY_HOOK_ACTIVE, 0)) }
-            "set_hook_active" -> {
-                prefs.edit().putInt(KEY_HOOK_ACTIVE, 1).apply()
-                Bundle().apply { putInt("value", 1) }
-            }
-            else -> null
+        val options = ModuleConfig.local(context)
+        val value = when (method) {
+            "get_options" -> options.encode()
+            // Hosts still running 1.0.0 can read the master switch until reloaded.
+            "get_enabled" -> if (options.enabled) 1 else 0
+            else -> return null
         }
+        return Bundle().apply { putInt("value", value) }
     }
 
     companion object {
         const val AUTHORITY = "com.redstar.hyperos.wifi.provider"
-        const val PREFS = "module_config"
-        const val KEY_ENABLED = "enabled"
-        const val KEY_HOOK_ACTIVE = "hook_active"
     }
 }
