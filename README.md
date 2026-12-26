@@ -1,5 +1,7 @@
 # WiFi 交互增强 · HyperOS 4
 
+**[下载 v1.0.0 APK](https://github.com/RedSTARO/HyperOSWiFiEnhance_LSPosed/releases/download/v1.0.0/HyperOSWiFiEnhance-v1.0.0.apk)** · [更新记录与校验值](https://github.com/RedSTARO/HyperOSWiFiEnhance_LSPosed/releases/tag/v1.0.0) · [所有版本](https://github.com/RedSTARO/HyperOSWiFiEnhance_LSPosed/releases)
+
 在控制中心点一下已连接的 WLAN，**只断开当前网络，Wi‑Fi 开关保持开启**。想换个网络，长按磁贴就能从列表里选，不用先把 Wi‑Fi 关掉再打开。
 
 这是一个 LSPosed 模块。已在小米 14 Pro（HyperOS 4 / Android 17，简体中文）上测试，需要支持 [libxposed API 102](https://github.com/libxposed/api) 的框架。
@@ -25,7 +27,7 @@ HyperOS 可能在断开后马上连回原来的网络。为避免这种情况，
 
 ## 安装与启用
 
-1. 安装[从源码构建](#从源码构建)的 APK，在 LSPosed 管理器中启用「WiFi 交互增强」。
+1. 下载并安装上方的 APK，或[从源码构建](#从源码构建)。在 LSPosed 管理器中启用「WiFi 交互增强」。
 2. 确认作用域包含 **系统界面**（`com.android.systemui`）和 **设置**（`com.android.settings`）。不需要勾选其他应用。
 3. 打开模块，确认「启用手势增强」已开启。首次安装或更新后，依次点「重启 SystemUI」和「重启设置」。这两个按钮需要 Root 权限，状态栏会短暂消失。
 4. 打开「设置 → WLAN」。已连接网络下方出现「单击断开连接，长按分享密码」时，就可以试用新手势了。
@@ -56,7 +58,7 @@ cd HyperOSWiFiEnhance_LSPosed
 
 Windows 下使用 `gradlew.bat :app:assembleDebug`。生成的 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。
 
-当前构建配置的 `release` 变体也使用本机调试签名。自行分发前请配置独立的发布签名，并保留密钥供后续更新使用。
+`./gradlew :app:assembleRelease` 生成未签名的 `app/build/outputs/apk/release/app-release-unsigned.apk`，需要自行签名才能安装。GitHub 发布版使用独立签名，不能直接覆盖签名不同的调试版或自编译版。
 
 ## 开源许可
 
