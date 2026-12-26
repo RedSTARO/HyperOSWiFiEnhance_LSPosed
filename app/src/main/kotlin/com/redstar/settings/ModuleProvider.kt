@@ -18,13 +18,21 @@ import org.json.JSONObject
 object Launcher {
     private fun alias(context: Context) = ComponentName(context.packageName, "${context.packageName}.RedStarLauncher")
 
-    fun visible(context: Context): Boolean = when (context.packageManager.getComponentEnabledSetting(alias(context))) {
-        PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> true
-        else -> false
+    fun visible(context: Context): Boolean {
+        val pm = context.packageManager
+        val component = alias(context)
+        val info = pm.getActivityInfo(component, PackageManager.MATCH_DISABLED_COMPONENTS)
+        check(info.targetActivity != null)
+        return when (pm.getComponentEnabledSetting(component)) {
+            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> info.enabled
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
+            else -> false
+        }
     }
 
     fun setVisible(context: Context, visible: Boolean) {
-        val state = if (visible) PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+        if (visible(context) == visible) return
+        val state = if (visible) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
         else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
         context.packageManager.setComponentEnabledSetting(alias(context), state, PackageManager.DONT_KILL_APP)
         check(visible(context) == visible)
@@ -47,7 +55,7 @@ class SettingsPage(
         type: String, key: String, group: String, title: String, summary: String,
         value: String, enabled: Boolean, action: (String) -> Unit,
     ): JSONObject {
-        require(key.length in 1..160 && key !in actions)
+        require(rows.length() < 512 && key.length in 1..160 && key !in actions && !key.startsWith("#note:"))
         actions[key] = { require(enabled); action(it) }
         return JSONObject().put("type", type).put("key", key).put("group", group)
             .put("title", title).put("summary", summary).put("value", value).put("enabled", enabled)
@@ -61,7 +69,7 @@ class SettingsPage(
 
     fun choice(key: String, group: String, title: String, value: String, options: Map<String, String>,
                summary: String = "", enabled: Boolean = true, change: (String) -> Unit) {
-        require(value in options)
+        require(options.size <= 100 && value in options)
         val entries = JSONArray()
         options.forEach { (id, label) -> entries.put(JSONArray().put(id).put(label)) }
         field("choice", key, group, title, summary, value, enabled) {
@@ -82,6 +90,7 @@ class SettingsPage(
     }
 
     fun note(group: String, title: String, summary: String = "") {
+        require(rows.length() < 512)
         rows.put(JSONObject().put("type", "note").put("group", group).put("title", title).put("summary", summary))
     }
 

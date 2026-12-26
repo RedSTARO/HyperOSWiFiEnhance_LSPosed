@@ -20,6 +20,7 @@
             android:name=".ui.MainActivity"
             android:exported="true">
             <meta-data android:name="com.redstar.lsposed.API" android:value="1" />
+            <meta-data android:name="com.redstar.lsposed.SUMMARY" android:value="WLAN 手势与网络详情" />
             <intent-filter>
                 <action android:name="com.redstar.lsposed.action.MODULE_SETTINGS" />
                 <category android:name="android.intent.category.DEFAULT" />
