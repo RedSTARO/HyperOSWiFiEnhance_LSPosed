@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
         val coroutineScope = rememberCoroutineScope()
         val network = rememberNetworkState()
         LifecycleResumeEffect(Unit) {
-            model.refresh()
+            model.resume()
             onPauseOrDispose { }
         }
         LaunchedEffect(messages) {

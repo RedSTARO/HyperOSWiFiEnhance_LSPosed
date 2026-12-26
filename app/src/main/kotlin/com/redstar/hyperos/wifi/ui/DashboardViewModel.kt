@@ -57,6 +57,12 @@ internal class DashboardViewModel(private val app: Application) : AndroidViewMod
         refresh()
     }
 
+    fun resume() {
+        dashboard = dashboard.copy(options = ModuleConfig.local(app))
+        appearance = Appearance.entries.firstOrNull { it.name == prefs.getString("theme", null) } ?: Appearance.SYSTEM
+        refresh()
+    }
+
     fun refresh(manual: Boolean = false) {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {

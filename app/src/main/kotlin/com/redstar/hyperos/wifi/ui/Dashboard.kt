@@ -46,6 +46,7 @@ import com.redstar.hyperos.wifi.HookStatus
 import com.redstar.hyperos.wifi.ModuleOptions
 import com.redstar.hyperos.wifi.R
 import com.redstar.hyperos.wifi.Scope
+import com.redstar.settings.LauncherPreference
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
@@ -151,6 +152,7 @@ internal fun Dashboard(
                             selectedIndex = appearance.ordinal,
                             onSelectedIndexChange = { onAppearance(Appearance.entries[it]) },
                         )
+                        LauncherPreference()
                         ArrowPreference(
                             title = "关于模块",
                             endActions = { ValueLabel("v${BuildConfig.VERSION_NAME}") },
