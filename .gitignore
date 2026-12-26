@@ -1,0 +1,21 @@
+.gradle/
+.kotlin/
+.idea/
+*.iml
+build/
+*/build/
+local.properties
+device_analysis/
+vendor_maven/
+tools/
+*.apk
+*.apk.bak
+*.aab
+*.jks
+*.keystore
+keystore.properties
+
+# Local device setup and deployment helpers
+/AGENTS.md
+/scripts/deploy.sh
+/scripts/aapt2
