@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">WiFi 交互增强</string>
+    <string name="module_description">HyperOS 4 WiFi 增强：单击已连接 WiFi 断开（保持断开直到手动重连），长按分享密码，详情页 IP 按 IPv4/IPv6 分行显示</string>
+</resources>
