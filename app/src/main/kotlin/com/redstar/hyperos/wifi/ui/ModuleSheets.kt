@@ -12,6 +12,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboard
@@ -97,7 +102,7 @@ private fun ScopeDetails(state: DashboardState, onOpenWifi: () -> Unit) {
         }
     }
     Explanation(state.status.title, when (state.status) {
-        ModuleState.READY -> "两个应用进程均已响应，控制中心、WLAN 列表和网络详情的挂钩已加载。"
+        ModuleState.READY -> "系统界面和设置均已响应。你可以在首页分别调整控制中心、WLAN 列表和网络详情的行为。"
         ModuleState.CHECKING -> "正在查询系统界面和设置的加载情况。"
         ModuleState.DISABLED -> "总开关已关闭。即使进程已经加载模块，也会保留系统原来的操作方式。"
         ModuleState.IDLE -> "总开关已开启，但尚未选择任何增强功能。"
@@ -108,8 +113,11 @@ private fun ScopeDetails(state: DashboardState, onOpenWifi: () -> Unit) {
 }
 
 private fun statusAdvice(state: DashboardState): String = buildList {
-    if (HookStatus.NO_REPLY in state.reports.values) {
-        add("未响应可能是应用未运行，或还没加载新版本。请先打开 WLAN 设置，再返回模块刷新。")
+    if (state.reports[Scope.SYSTEM_UI] == HookStatus.NO_REPLY) {
+        add("系统界面未响应。请确认 LSPosed 中已勾选系统界面，并重启该应用进程。")
+    }
+    if (state.reports[Scope.SETTINGS] == HookStatus.NO_REPLY) {
+        add("设置应用可能未运行。请先打开 WLAN 设置，再返回模块刷新。")
     }
     if (state.reports.values.any { it == HookStatus.PARTIAL || it == HookStatus.UNSUPPORTED }) {
         add("部分功能未能加载，系统版本可能不兼容。可在「关于模块」中复制诊断信息并反馈。")
@@ -119,7 +127,8 @@ private fun statusAdvice(state: DashboardState): String = buildList {
 @Composable
 private fun About(state: DashboardState, onOpenProject: (String) -> Unit) {
     val clipboard = LocalClipboard.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scope = rememberCoroutineScope()
+    var copied by remember { mutableStateOf(false) }
     val version = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
     val device = "${Build.MANUFACTURER} ${Build.MODEL}"
     val android = "Android ${Build.VERSION.RELEASE} · API ${Build.VERSION.SDK_INT}"
@@ -141,9 +150,10 @@ private fun About(state: DashboardState, onOpenProject: (String) -> Unit) {
         ArrowPreference(title = "开源许可", endActions = { ValueLabel("MIT") }, onClick = { onOpenProject("/blob/main/LICENSE") })
     }
     Text("诊断信息只含设备型号、系统和模块版本、加载状态，不含网络名称或密码。", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-    PrimaryAction("复制诊断信息", onClick = {
+    PrimaryAction(if (copied) "已复制诊断信息" else "复制诊断信息", onClick = {
         scope.launch {
             clipboard.setClipEntry(ClipData.newPlainText("诊断信息", diagnostics).toClipEntry())
+            copied = true
         }
     })
 }

@@ -115,7 +115,7 @@ internal fun Dashboard(
                 val section = Modifier.widthIn(max = if (wide) 1024.dp else 600.dp).fillMaxWidth()
                     .padding(horizontal = if (wide) 24.dp else 12.dp).padding(top = 8.dp, bottom = 24.dp)
                 val controls = @Composable {
-                    StatusCard(state.status) { onShow(Panel.STATUS) }
+                    StatusCard(state) { onShow(Panel.STATUS) }
                     Spacer(Modifier.height(12.dp))
                     Card {
                         SettingSwitch("启用手势增强", checked = state.options.enabled) {
@@ -199,7 +199,7 @@ private fun FeatureGroup(options: ModuleOptions, onOptions: (ModuleOptions) -> U
             title = "断开后不自动重连",
             summary = if (options.controlCenter || options.settingsGestures) "在设置中手动重连即可恢复" else "需先开启上方任一断开手势",
             icon = R.drawable.ic_reconnect,
-            color = Color(0xFFE77C20),
+            color = Color(0xFFCB6418),
             checked = options.keepDisconnected,
             enabled = options.tileActive || options.gesturesActive,
         ) { onOptions(options.copy(keepDisconnected = it)) }
@@ -238,7 +238,7 @@ private fun SettingSwitch(
         checked = checked,
         onCheckedChange = onChange,
         enabled = enabled,
-        startAction = if (icon == null) null else {
+        startAction = if (icon == null || LocalDensity.current.fontScale >= 1.5f) null else {
             {
                 Box(
                     Modifier.padding(end = 4.dp).size(32.dp)
