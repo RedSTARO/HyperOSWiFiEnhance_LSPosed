@@ -1,4 +1,6 @@
 <resources>
     <string name="app_name">WiFi 交互增强</string>
-    <string name="module_description">为 HyperOS 4 增加单击断开、长按分享密码、控制自动重连和 IP 地址分行显示，可分别开关。</string>
+    <string name="module_description">为 HyperOS 4 增加单击断开、长按分享密码、暂停自动重连和 IP 地址分行显示，可分别开关。</string>
+    <string name="pause_summary">仅暂停此网络的自动连接，手动重连后恢复</string>
+    <string name="pause_guide">手动断开后，WLAN 列表和网络详情会显示「已手动断开」。在设置或控制中心点该网络即可重新连接。「自动连接」开关保持原样，原本关闭的也不会被打开。</string>
 </resources>

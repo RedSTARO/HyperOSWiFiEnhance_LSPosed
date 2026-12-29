@@ -199,7 +199,7 @@ private fun FeatureGroup(options: ModuleOptions, onOptions: (ModuleOptions) -> U
         ) { onOptions(options.copy(settingsGestures = it)) }
         SettingSwitch(
             title = "断开后不自动重连",
-            summary = if (options.controlCenter || options.settingsGestures) "在设置中手动重连即可恢复" else "需先开启上方任一断开手势",
+            summary = if (options.controlCenter || options.settingsGestures) stringResource(R.string.pause_summary) else "需先开启上方任一断开手势",
             icon = R.drawable.ic_reconnect,
             color = Color(0xFFCB6418),
             checked = options.keepDisconnected,

@@ -10,27 +10,27 @@ data class ModuleOptions(
 ) {
     val tileActive get() = enabled && controlCenter
     val gesturesActive get() = enabled && settingsGestures
-    val autoJoinManaged get() = keepDisconnected && (tileActive || gesturesActive)
+    val pauseOnDisconnect get() = keepDisconnected && (tileActive || gesturesActive)
     val ipActive get() = enabled && multilineIp
 
     fun encode(): Int = (if (enabled) ENABLED else 0) or
         (if (controlCenter) CONTROL_CENTER else 0) or
         (if (settingsGestures) SETTINGS else 0) or
-        (if (keepDisconnected) AUTO_JOIN else 0) or
+        (if (keepDisconnected) KEEP_DISCONNECTED else 0) or
         (if (multilineIp) MULTILINE_IP else 0)
 
     companion object {
         private const val ENABLED = 1
         private const val CONTROL_CENTER = 2
         private const val SETTINGS = 4
-        private const val AUTO_JOIN = 8
+        private const val KEEP_DISCONNECTED = 8
         private const val MULTILINE_IP = 16
 
         fun decode(flags: Int) = ModuleOptions(
             enabled = flags and ENABLED != 0,
             controlCenter = flags and CONTROL_CENTER != 0,
             settingsGestures = flags and SETTINGS != 0,
-            keepDisconnected = flags and AUTO_JOIN != 0,
+            keepDisconnected = flags and KEEP_DISCONNECTED != 0,
             multilineIp = flags and MULTILINE_IP != 0,
         )
     }

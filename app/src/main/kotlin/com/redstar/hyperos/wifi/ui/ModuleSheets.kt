@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.toClipEntry
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -28,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.redstar.hyperos.wifi.BuildConfig
 import com.redstar.hyperos.wifi.HookStatus
+import com.redstar.hyperos.wifi.R
 import com.redstar.hyperos.wifi.Scope
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -85,7 +87,7 @@ internal fun ModuleSheets(
 private fun Guide(onOpenWifi: () -> Unit) {
     Explanation("只断开当前网络", "连接 Wi-Fi 后点控制中心的 WLAN 磁贴，或点面板里已连接的网络。长按磁贴仍会展开面板，要彻底关闭 WLAN，请用面板里的开关。")
     Explanation("长按分享密码", "在「设置 → WLAN」中，单击已连接的网络会断开连接。长按约半秒，轻振后会弹出系统分享二维码或登录页，松手不会断开。")
-    Explanation("恢复自动连接", "开启「断开后不自动重连」会关闭该网络的自动连接。请在 WLAN 设置中点它重连，或到网络详情手动恢复。关闭模块或卸载不会还原此项。")
+    Explanation("暂停自动连接", stringResource(R.string.pause_guide))
     Explanation("查看 IP 地址", "点网络右侧的箭头查看网络详情。开启分行显示后，IPv4 排在前面，每个 IPv6 地址单独一行。")
     PrimaryAction("打开 WLAN 设置", onOpenWifi)
 }

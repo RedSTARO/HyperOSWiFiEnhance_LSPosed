@@ -15,7 +15,7 @@ class ModuleOptionsTest {
             assertEquals(options.enabled && options.controlCenter, options.tileActive)
             assertEquals(options.enabled && options.settingsGestures, options.gesturesActive)
             assertEquals(options.enabled && options.multilineIp, options.ipActive)
-            assertEquals(options.keepDisconnected && (options.tileActive || options.gesturesActive), options.autoJoinManaged)
+            assertEquals(options.keepDisconnected && (options.tileActive || options.gesturesActive), options.pauseOnDisconnect)
         }
     }
 
@@ -23,15 +23,15 @@ class ModuleOptionsTest {
         val custom = ModuleOptions(controlCenter = false, multilineIp = false)
         val paused = custom.copy(enabled = false)
         assertFalse(paused.gesturesActive)
-        assertFalse(paused.autoJoinManaged)
+        assertFalse(paused.pauseOnDisconnect)
         assertEquals(custom, ModuleOptions.decode(paused.encode()).copy(enabled = true))
     }
 
-    @Test fun controlCenterCanStillRestoreAutoJoinViaSettings() {
+    @Test fun controlCenterCanPauseEvenWhenSettingsGesturesAreOff() {
         val options = ModuleOptions(settingsGestures = false)
-        assertTrue(options.autoJoinManaged)
-        assertFalse(options.copy(controlCenter = false).autoJoinManaged)
-        assertFalse(options.copy(keepDisconnected = false).autoJoinManaged)
+        assertTrue(options.pauseOnDisconnect)
+        assertFalse(options.copy(controlCenter = false).pauseOnDisconnect)
+        assertFalse(options.copy(keepDisconnected = false).pauseOnDisconnect)
     }
 
     @Test fun scopeHealthDistinguishesInstallationAndSilence() {

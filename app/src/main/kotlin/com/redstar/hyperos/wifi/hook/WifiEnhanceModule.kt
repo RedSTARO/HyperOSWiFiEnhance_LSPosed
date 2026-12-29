@@ -1,24 +1,22 @@
 package com.redstar.hyperos.wifi.hook
 
-import android.Manifest
-import android.annotation.SuppressLint
 import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.net.wifi.WifiConfiguration
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Handler
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
-import android.os.SystemClock
 import android.util.Log
 import android.view.HapticFeedbackConstants
-import android.view.View
 import android.view.MotionEvent
-import android.widget.CheckedTextView
+import android.view.View
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.redstar.hyperos.wifi.HookStatus
@@ -41,9 +39,8 @@ import io.github.libxposed.api.XposedModuleInterface
  *   while the finger is still held. A tap disconnect also suppresses HyperOS
  *   auto-reconnect until a manual reconnect. The connected entry's summary is
  *   replaced with 单击断开连接，长按分享密码.
- * - Control center WLAN panel (opened by long-pressing the tile): tapping the connected
- *   entry normally launches the network details (`launchWifiDetailsSetting`); with the
- *   module enabled it disconnects instead, matching the Settings behaviour.
+ * - Control center WLAN panel: intercept only the connected WifiEntry, not other
+ *   selected quick settings items (Bluetooth, secondary WLAN, etc.).
  *
  * Unconnected entries and a disabled radio keep the stock behaviour everywhere.
  */
@@ -84,7 +81,9 @@ class WifiEnhanceModule : XposedModule() {
             }
             TARGET_SETTINGS -> {
                 pendingLoaders = listOfNotNull(param.defaultClassLoader).distinct()
-                HookStatus.installed(hookSettingsClicks(), hookSettingsDetailIp())
+                val gestures = hookSettingsClicks()
+                val hints = hookSettingsHints()
+                HookStatus.installed(gestures && hints, hookSettingsDetailIp())
             }
             else -> return
         }
@@ -115,87 +114,26 @@ class WifiEnhanceModule : XposedModule() {
             Log.i(TAG, "resolved $clazz#${method.name}")
             hook(method).intercept { chain ->
                 refreshOptionsIfStale()
-                if (options.tileActive && isWifiConnectedNow()) {
-                    runCatching { disconnectWifi() }
-                        .onFailure { Log.w(TAG, "tile disconnect failed", it) }
-                    Log.i(TAG, "tile tap -> disconnect")
-                } else {
-                    chain.proceed()
-                }
+                if (options.tileActive && disconnectWifi("tile")) null else chain.proceed()
             }
         }.onFailure { Log.e(TAG, "control center hook failed", it) }.isSuccess
     }
 
-    /**
-     * Control center WLAN panel (opened by long-pressing the tile): clicking the connected
-     * entry launches the network details via
-     * `InternetDetailsContentController#launchWifiDetailsSetting` (both delegate
-     * implementations route through it). Intercept it and disconnect instead while
-     * connected; unconnected entries keep the stock connect flow.
-     */
+    /** Use the WLAN adapter, not the shared QS row listener or global touch dispatch. */
     private fun hookControlCenterPanel(): Boolean {
         return runCatching {
             val loader = pendingLoaders.first()
-            val controllerClass = Class.forName(PANEL_CONTROLLER_CLASS, false, loader)
-            val launch = controllerClass.getDeclaredMethod(
-                "launchWifiDetailsSetting",
-                View::class.java,
-                String::class.java,
-            )
-            hook(launch).intercept { chain ->
-                refreshOptionsIfStale()
-                if (options.tileActive && isWifiConnectedNow()) {
-                    Log.i(TAG, "panel connected entry tap -> disconnect (details path)")
-                    runCatching { disconnectWifi() }
-                        .onFailure { Log.w(TAG, "panel disconnect failed", it) }
-                } else {
-                    chain.proceed()
-                }
-            }
-
-            // The current panel renders rows through `QSDetailContent$Adapter`; its row
-            // click listener decides disconnect vs. open-details from the bound item.
-            // Intercept it and disconnect while the row is the connected (selected) one.
-            val rowClickClass = Class.forName(ROW_CLICK_CLASS, false, loader)
-            val itemField = rowClickClass.getDeclaredField("\$item").apply { isAccessible = true }
-            val rowOnClick = rowClickClass.getDeclaredMethod("onClick", View::class.java)
-            hook(rowOnClick).intercept { chain ->
-                refreshOptionsIfStale()
-                val item = runCatching { itemField.get(chain.thisObject) }.getOrNull()
-                val selected = runCatching {
-                    item?.javaClass?.getField("selected")?.getBoolean(item)
-                }.getOrNull() == true
-                if (options.tileActive && selected) {
-                    Log.i(TAG, "panel connected entry tap -> disconnect (row)")
-                    runCatching { disconnectWifi() }
-                        .onFailure { Log.w(TAG, "panel disconnect failed", it) }
-                } else {
-                    chain.proceed()
-                }
-            }
-            // The connected row reports its state through contentDescription
-            // ("<ssid>, 已连接"); swallow its UP event so the stock click (open details /
-            // settings) never runs and the tap only disconnects.
-            val viewClass = Class.forName("android.view.View", false, ClassLoader.getSystemClassLoader())
-            val dispatchTouch = viewClass.getDeclaredMethod("dispatchTouchEvent", MotionEvent::class.java)
-            hook(dispatchTouch).intercept { chain ->
-                val view = chain.thisObject as? View
-                val motion = chain.getArg(0) as? MotionEvent
-                val action = motion?.actionMasked?.let { it and MotionEvent.ACTION_MASK } ?: -1
-                val connectedRowUp = view != null && action == MotionEvent.ACTION_UP &&
-                    view.contentDescription?.contains("已连接") == true
-                if (connectedRowUp) {
+            val adapter = Class.forName("$TILE_CLASS\$WifiDetailAdapter", false, loader)
+            val item = Class.forName("com.android.systemui.qs.QSDetailContent\$Item", false, loader)
+            val getTag = item.getMethod("getTag")
+            val wifiEntry = Class.forName("com.android.wifitrackerlib.WifiEntry", false, loader)
+            for (name in listOf("onDetailItemClick", "onDetailItemDisconnect")) {
+                hook(adapter.getDeclaredMethod(name, item)).intercept { chain ->
                     refreshOptionsIfStale()
-                    if (options.tileActive) {
-                        Log.i(TAG, "panel connected row tap -> disconnect")
-                        runCatching { disconnectWifi() }
-                            .onFailure { Log.w(TAG, "panel disconnect failed", it) }
-                        false
-                    } else {
-                        chain.proceed()
-                    }
-                } else {
-                    chain.proceed()
+                    val entry = runCatching { getTag.invoke(chain.getArg(0)) }.getOrNull()
+                    if (options.tileActive && entry != null && wifiEntry.isInstance(entry) &&
+                        entryState(entry) == CONNECTED_STATE && disconnectWifi("panel", entry)
+                    ) null else chain.proceed()
                 }
             }
         }.onFailure { Log.e(TAG, "panel hook failed", it) }.isSuccess
@@ -217,9 +155,8 @@ class WifiEnhanceModule : XposedModule() {
             hook(handleClick).intercept { chain ->
                 refreshOptionsIfStale()
                 val pref = chain.getArg(0)
-                val entry = pref?.takeIf { isEntryPreference(it) }
-                val connected = entry != null && isEntryConnected(entry)
-                if (options.gesturesActive && entry != null && connected) {
+                val entry = pref?.takeIf { isEntryPreference(it) }?.let(::wifiEntryOf)
+                if (options.gesturesActive && entry != null && entryState(entry) == CONNECTED_STATE) {
                     if (suppressNextClick.getAndSet(false)) {
                         // The long-press already opened the stock action while the finger
                         // was held; swallow the release click.
@@ -231,16 +168,11 @@ class WifiEnhanceModule : XposedModule() {
                         Log.i(TAG, "settings long-press -> stock click action")
                         chain.proceed()
                     } else {
-                        Log.i(TAG, "settings tap -> disconnect")
-                        runCatching { disconnectFrom(entry) }
-                            .onFailure { Log.w(TAG, "settings disconnect failed", it) }
-                        true
+                        if (disconnectWifi("settings", entry)) true else chain.proceed()
                     }
                 } else {
-                    if (options.autoJoinManaged && entry != null && !connected) {
-                        // Manual reconnect: undo the auto-join suppression a tap applied.
-                        restoreAutoJoinForEntry(entry)
-                    }
+                    // Let the stock connect path re-enable selection. Merely opening a
+                    // prompt, cancelling it or choosing a different network must not do so.
                     chain.proceed()
                 }
             }
@@ -303,31 +235,92 @@ class WifiEnhanceModule : XposedModule() {
                 }
                 chain.proceed()
             }
-
-            val bindClass = Class.forName(ENTRY_PREFERENCE_CLASS, false, loader)
-            val onBindViewHolder = bindClass.getDeclaredMethod(
-                "onBindViewHolder",
-                Class.forName("androidx.preference.PreferenceViewHolder", false, loader),
-            )
-            val summaryId = runCatching {
-                Class.forName("com.android.settings.R\$id", false, loader)
-                    .getField("summary").getInt(null)
-            }.getOrElse { ANDROID_ID_SUMMARY_FALLBACK }
-            hook(onBindViewHolder).intercept { chain ->
-                chain.proceed()
-                refreshOptionsIfStale()
-                val pref = chain.thisObject
-                val holder = chain.getArg(0)
-                val connected = pref != null &&
-                    (isEntryConnected(pref) || matchesCurrentNetwork(pref))
-                if (options.gesturesActive && connected) {
-                    val itemView = holder?.let { memberView(it, "itemView", "getItemView", "getView") }
-                        ?: memberView(pref, "itemView", "getItemView")
-                    val textView = summaryTextViewOf(itemView, summaryId)
-                    textView?.setText(SHARE_HINT_TEXT)
-                }
-            }
         }.onFailure { Log.e(TAG, "settings hooks failed", it) }.isSuccess
+    }
+
+    /** Both hosts use the framework's selection state; no SSID list or cross-process cache. */
+    private fun hookSettingsHints(): Boolean = runCatching {
+        val loader = pendingLoaders.first()
+        val pref = Class.forName(ENTRY_PREFERENCE_CLASS, false, loader)
+        val holder = Class.forName("androidx.preference.PreferenceViewHolder", false, loader)
+        val itemView = holder.getField("itemView")
+        hook(pref.getDeclaredMethod("onBindViewHolder", holder)).intercept { chain ->
+            // Stock binding resets recycled text, visibility and the row's TalkBack label.
+            val result = chain.proceed()
+            refreshOptionsIfStale()
+            runCatching {
+                val entry = chain.thisObject?.let(::wifiEntryOf) ?: return@runCatching
+                val row = itemView.get(chain.getArg(0)) as? View ?: return@runCatching
+                val summary = row.findViewById<TextView>(android.R.id.summary) ?: return@runCatching
+                if (options.gesturesActive && entryState(entry) == CONNECTED_STATE) {
+                    summary.text = SHARE_HINT_TEXT
+                } else {
+                    val hint = pauseHint(entry) ?: return@runCatching
+                    // HyperOS explicitly hides this view for ordinary disconnected rows.
+                    summary.text = hint
+                    summary.visibility = View.VISIBLE
+                    row.contentDescription = listOfNotNull(row.contentDescription, hint).joinToString("，")
+                }
+            }.onFailure { Log.w(TAG, "WLAN row hint unavailable", it) }
+            result
+        }
+
+        val detail = Class.forName(SETTINGS_DETAIL_FRAGMENT_CLASS, false, loader)
+        val wifiEntry = detail.getDeclaredField("mWifiEntry").apply { isAccessible = true }
+        val getView = detail.getMethod("getView")
+        val autoConnectId = Class.forName("com.android.settings.R\$id", false, loader)
+            .getField("auto_connect").getInt(null)
+        val secondaryStyle = Class.forName("com.android.settings.R\$style", false, loader)
+            .getField("Miuix_AppCompat_TextAppearance_List_Secondary_Preference").getInt(null)
+        val update = detail.getDeclaredMethod("updateAutoConnect")
+        val save = detail.getDeclaredMethod("saveAutoConnect", Boolean::class.javaPrimitiveType)
+        for (method in listOf(update, save)) {
+            hook(method).intercept { chain ->
+                val result = chain.proceed()
+                refreshOptionsIfStale()
+                runCatching {
+                    val view = getView.invoke(chain.thisObject) as? View ?: return@runCatching
+                    val row = view.findViewById<View>(autoConnectId) ?: return@runCatching
+                    // An explicit preference edit supersedes the pause. Do not touch the
+                    // SlidingButton, its checked state, or its change listener.
+                    val hint = if (method == update && row.visibility == View.VISIBLE) {
+                        wifiEntry.get(chain.thisObject)?.let(::pauseHint)
+                    } else null
+                    bindDetailHint(row, secondaryStyle, hint)
+                }.onFailure { Log.w(TAG, "network details hint unavailable", it) }
+                result
+            }
+        }
+    }.onFailure { Log.e(TAG, "settings hints hook failed", it) }.isSuccess
+
+    private fun pauseHint(entry: Any): String? {
+        if (!options.pauseOnDisconnect || entryState(entry) != DISCONNECTED_STATE) return null
+        val config = entryConfig(entry) ?: return null
+        if (config.networkId < 0 || config.status != WifiConfiguration.Status.DISABLED) return null
+        val status = config.javaClass.getMethod("getNetworkSelectionStatus").invoke(config) ?: return null
+        if (entry.javaClass.getMethod("hasAdminRestrictions").invoke(entry) == true) return null
+        return manualDisconnectHint(
+            disableReason = status.javaClass.getMethod("getNetworkSelectionDisableReason").invoke(status) as Int,
+            hasEverConnected = status.javaClass.getMethod("hasEverConnected").invoke(status) as Boolean,
+            autoJoinEnabled = entry.javaClass.getMethod("isAutoJoinEnabled").invoke(entry) as Boolean,
+        )
+    }
+
+    private fun bindDetailHint(row: View, secondaryStyle: Int, hint: String?) {
+        val group = row.parent as? LinearLayout ?: return
+        if (group.orientation != LinearLayout.VERTICAL) return
+        val existing = group.findViewWithTag<TextView>(DETAIL_HINT_TAG)
+        if (hint == null) {
+            if (existing != null) group.removeView(existing)
+            return
+        }
+        val label = existing ?: TextView(row.context).apply {
+            tag = DETAIL_HINT_TAG
+            setTextAppearance(secondaryStyle)
+            setPaddingRelative(row.paddingStart, 0, row.paddingEnd, row.paddingBottom)
+            group.addView(this, group.indexOfChild(row) + 1)
+        }
+        label.text = hint
     }
 
     /**
@@ -402,87 +395,27 @@ class WifiEnhanceModule : XposedModule() {
         return entryClass.isInstance(pref)
     }
 
-    /**
-     * First View-valued field or no-arg method named among [names] on [obj]'s class
-     * hierarchy (field/method names differ across preference implementations).
-     */
-    private fun memberView(obj: Any, vararg names: String): View? {
-        var cls: Class<*>? = obj.javaClass
-        while (cls != null && cls != Object::class.java) {
-            for (name in names) {
-                val byField = runCatching {
-                    cls.getDeclaredField(name).apply { isAccessible = true }.get(obj) as? View
-                }.getOrNull()
-                if (byField != null) return byField
-                val byMethod = runCatching {
-                    cls.getDeclaredMethod(name).apply { isAccessible = true }.invoke(obj) as? View
-                }.getOrNull()
-                if (byMethod != null) return byMethod
-            }
-            cls = cls.superclass
-        }
-        return null
-    }
+    private fun wifiEntryOf(pref: Any): Any? = runCatching {
+        pref.javaClass.getMethod("getWifiEntry").invoke(pref)
+    }.getOrNull()
 
-    /**
-     * The summary TextView of [itemView]: by [summaryId] when that id is used,
-     * otherwise the first plain TextView that is not the SSID title
-     * (CheckedTextView).
-     */
-    private fun summaryTextViewOf(itemView: View?, summaryId: Int): TextView? {
-        if (itemView == null) return null
-        val byId = itemView.findViewById(summaryId) as? TextView
-        if (byId != null) return byId
-        return findPlainTextView(itemView, 0)
-    }
+    private fun entryState(entry: Any): Int? = runCatching {
+        entry.javaClass.getMethod("getConnectedState").invoke(entry) as? Int
+    }.getOrNull()
 
-    private fun findPlainTextView(view: View, depth: Int): TextView? {
-        if (depth > 4) return null
-        val group = view as? android.view.ViewGroup ?: return null
-        for (i in 0 until group.childCount) {
-            val child = group.getChildAt(i) ?: continue
-            if (child is CheckedTextView) continue
-            if (child is TextView) return child
-            val nested = findPlainTextView(child, depth + 1)
-            if (nested != null) return nested
-        }
-        return null
-    }
+    private fun isEntryConnected(pref: Any): Boolean =
+        wifiEntryOf(pref)?.let(::entryState) == CONNECTED_STATE
 
-    /** True when [pref]'s entry is the network the radio is currently connected to. */
-    private fun matchesCurrentNetwork(pref: Any): Boolean = runCatching {
-        val entry = pref.javaClass.getMethod("getWifiEntry").invoke(pref) ?: return false
-        val ssid = (entry.javaClass.getMethod("getSsid").invoke(entry) as? String)?.trim('"')
-            ?: return false
-        val context = hostContext() ?: hostContext ?: return false
-        val wifi = context.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return false
-        val info = wifi.connectionInfo ?: return false
-        wifi.isWifiEnabled && info.networkId != -1 && info.ssid.trim('"') == ssid
-    }.getOrDefault(false)
+    private fun entryConfig(entry: Any): WifiConfiguration? = runCatching {
+        entry.javaClass.getMethod("getWifiConfiguration").invoke(entry) as? WifiConfiguration
+    }.getOrNull()
 
-    /** Connected = preference reports connected AND the tracker entry state is CONNECTED. */
-    private fun isEntryConnected(pref: Any): Boolean {
-        val reported = runCatching {
-            pref.javaClass.getMethod("isConnected").invoke(pref) as? Boolean
-        }.getOrNull() ?: false
-        if (!reported) return false
-        val entry = runCatching {
-            pref.javaClass.getMethod("getWifiEntry").invoke(pref)
-        }.getOrNull() ?: return false
-        val state = runCatching {
-            entry.javaClass.getMethod("getConnectedState").invoke(entry) as? Int
-        }.getOrNull() ?: -1
-        return state == CONNECTED_STATE
-    }
-
-    private fun disconnectFrom(pref: Any) {
-        val context = runCatching {
-            pref.javaClass.getMethod("getContext").invoke(pref) as? Context
-        }.getOrNull() ?: hostContext() ?: hostContext
-        val wifi = context?.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-        val networkId = runCatching { wifi?.connectionInfo?.networkId }.getOrNull() ?: -1
-        wifi?.disconnect()
-        suppressAutoReconnect(networkId)
+    private fun entryNetworkId(entry: Any): Int? {
+        entryConfig(entry)?.networkId?.takeIf { it >= 0 }?.let { return it }
+        // An unsaved connection can have WifiInfo but no WifiConfiguration.
+        val info = runCatching { entry.javaClass.getMethod("getWifiInfo").invoke(entry) }
+            .recoverCatching { entry.javaClass.getField("mWifiInfo").get(entry) }.getOrNull()
+        return (info as? WifiInfo)?.networkId?.takeIf { it >= 0 }
     }
 
     /** Highest ancestor of [view] whose contentDescription marks the connected entry. */
@@ -532,88 +465,27 @@ class WifiEnhanceModule : XposedModule() {
         }.onFailure { Log.w(TAG, "subtle haptic failed", it) }
     }
 
-    /** First public field among [names] of [obj] (field names differ across API levels). */
-    private fun reflectField(obj: Any, vararg names: String): java.lang.reflect.Field? {
-        var field: java.lang.reflect.Field? = null
-        for (name in names) {
-            field = runCatching { obj.javaClass.getField(name) }.getOrNull()
-            if (field != null) break
-        }
-        return field
-    }
-
-    private fun readSsid(config: Any): String? =
-        runCatching {
-            val field = reflectField(config, "SSID", "ssid") ?: return@runCatching null
-            (field.get(config) as? String)?.trim('"')
-        }.getOrNull()
-
-    private fun readAutoJoin(config: Any): Boolean? =
-        runCatching {
-            val field = reflectField(config, "autoJoin", "allowAutojoin") ?: return@runCatching null
-            field.getBoolean(config)
-        }.getOrNull()
-
-    // Executed only by Settings or SystemUI. Check the host's grant, not the module
-    // manifest: the dashboard must never request access to location or saved networks.
-    @SuppressLint("MissingPermission")
-    private fun savedNetworks(context: Context, wifi: WifiManager): List<WifiConfiguration> {
-        if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            return emptyList()
-        }
-        return try {
-            wifi.configuredNetworks.orEmpty()
-        } catch (_: SecurityException) {
-            emptyList()
-        }
-    }
-
-    private fun suppressAutoReconnect(networkId: Int) {
-        if (!options.autoJoinManaged || networkId == -1) return
-        runCatching {
-            val context = hostContext() ?: hostContext ?: return
-            val wifi = context.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
-            val config = savedNetworks(context, wifi).firstOrNull { it.networkId == networkId } ?: return
-            val autoJoinField = reflectField(config, "autoJoin", "allowAutojoin") ?: return
-            if (autoJoinField.getBoolean(config)) {
-                autoJoinField.setBoolean(config, false)
-                wifi.updateNetwork(config)
-                Log.i(TAG, "auto-reconnect suppressed for netId=$networkId")
-            }
-        }.onFailure { Log.w(TAG, "suppress auto-reconnect failed", it) }
-    }
-
-    /** Manual reconnect path: undo the auto-join suppression a tap disconnect applied. */
-    private fun restoreAutoJoinForEntry(pref: Any) {
-        runCatching {
-            val entry = pref.javaClass.getMethod("getWifiEntry").invoke(pref) ?: return
-            val ssid = (entry.javaClass.getMethod("getSsid").invoke(entry) as? String)?.trim('"')
-                ?: return
-            val context = hostContext() ?: hostContext ?: return
-            val wifi = context.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
-            val config = savedNetworks(context, wifi).firstOrNull {
-                readSsid(it) == ssid && readAutoJoin(it) == false
-            } ?: return
-            reflectField(config, "autoJoin", "allowAutojoin")?.setBoolean(config, true)
-            wifi.updateNetwork(config)
-            Log.i(TAG, "auto-join restored")
-        }.onFailure { Log.w(TAG, "restore auto-join failed", it) }
-    }
-
-    /** Live-connection check used by the SystemUI hook (radio on + association). */
-    private fun isWifiConnectedNow(): Boolean = runCatching {
-        val context = hostContext() ?: hostContext
-        val wifi = context?.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-        val info = wifi?.connectionInfo
-        wifi?.isWifiEnabled == true && info != null && info.networkId != -1
-    }.getOrDefault(false)
-
-    private fun disconnectWifi() {
-        val context = hostContext() ?: hostContext
-        val wifi = context?.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-        val networkId = runCatching { wifi?.connectionInfo?.networkId }.getOrNull() ?: -1
-        wifi?.disconnect()
-        suppressAutoReconnect(networkId)
+    /** Only the privileged Settings/SystemUI hosts reach this path. Never enumerate saved networks. */
+    @Suppress("DEPRECATION")
+    private fun disconnectWifi(source: String, entry: Any? = null): Boolean {
+        val wifi = (hostContext ?: hostContext())?.getSystemService(WifiManager::class.java) ?: return false
+        val rowId = if (entry == null) null else entryNetworkId(entry) ?: return false
+        val result = runCatching {
+            disconnectCurrentNetwork(
+                rowNetworkId = rowId,
+                keepDisconnected = options.pauseOnDisconnect,
+                currentId = { if (wifi.isWifiEnabled) wifi.connectionInfo?.networkId ?: -1 else -1 },
+                disableNetwork = { id ->
+                    val accepted = runCatching { wifi.disableNetwork(id) }.getOrDefault(false)
+                    if (!accepted) Log.w(TAG, "$source: selection pause rejected, trying disconnect only")
+                    accepted
+                },
+                disconnect = wifi::disconnect,
+            )
+        }.onFailure { Log.w(TAG, "$source: disconnect failed", it) }.getOrDefault(DisconnectResult.FAILED)
+        Log.i(TAG, "$source tap -> $result")
+        // Do not turn the radio off if a disconnect was attempted but rejected.
+        return result != DisconnectResult.NOT_CONNECTED
     }
 
     private fun reloadOptions(context: Context): Boolean {
@@ -659,22 +531,18 @@ class WifiEnhanceModule : XposedModule() {
         const val TARGET_SETTINGS = "com.android.settings"
         const val TILE_CLASS = "com.android.systemui.qs.tiles.MiuiWifiTile"
         const val EXPANDABLE_CLASS = "com.android.systemui.animation.Expandable"
-        const val PANEL_CONTROLLER_CLASS =
-            "com.android.systemui.qs.tiles.dialog.InternetDetailsContentController"
-        const val ROW_CLICK_CLASS =
-            "com.android.systemui.qs.QSDetailContent\$Adapter\$onBindViewHolder$1$5"
         const val SETTINGS_FRAGMENT_CLASS = "com.android.settings.wifi.MiuiWifiSettings"
         const val SETTINGS_DETAIL_FRAGMENT_CLASS = "com.android.settings.wifi.MiuiWifiDetailFragment"
         const val ENTRY_PREFERENCE_CLASS = "com.android.settings.wifi.MiuiWifiEntryPreference"
         const val PREFERENCE_CLASS = "androidx.preference.Preference"
         const val REFRESH_TTL_MS = 3000L
+        const val DISCONNECTED_STATE = 0
         const val CONNECTED_STATE = 2
+        private const val DETAIL_HINT_TAG = "com.redstar.hyperos.wifi.pause_hint"
         /** Press duration (ms) at/above which a click on an entry counts as long-press. */
         const val LONG_PRESS_THRESHOLD_MS = 500L
         /** Summary hint replacing the stock 点击分享密码 on connected entries. */
         const val SHARE_HINT_TEXT = "单击断开连接，长按分享密码"
-        /** android.R.id.summary — fallback when settings R$id is unavailable. */
-        const val ANDROID_ID_SUMMARY_FALLBACK = 0x01020016
         /** Duration (ms) and amplitude (0-255) of the delicate long-press tick. */
         const val SUBTLE_TICK_MS = 25L
         const val SUBTLE_TICK_AMPLITUDE = 100
