@@ -1,6 +1,6 @@
 # WiFi 交互增强 · HyperOS 4
 
-**[下载 v1.1.0 APK](https://github.com/RedSTARO/HyperOSWiFiEnhance_LSPosed/releases/download/v1.1.0/HyperOSWiFiEnhance-v1.1.0.apk)** · [更新记录与校验值](https://github.com/RedSTARO/HyperOSWiFiEnhance_LSPosed/releases/tag/v1.1.0) · [所有版本](https://github.com/RedSTARO/HyperOSWiFiEnhance_LSPosed/releases)
+**[下载 v1.2.0 APK](https://github.com/RedSTARO/HyperOSWiFiEnhance_LSPosed/releases/download/v1.2.0/HyperOSWiFiEnhance-v1.2.0.apk)** · [更新记录与校验值](https://github.com/RedSTARO/HyperOSWiFiEnhance_LSPosed/releases/tag/v1.2.0) · [所有版本](https://github.com/RedSTARO/HyperOSWiFiEnhance_LSPosed/releases)
 
 在控制中心点一下已连接的 WLAN，**只断开当前网络，Wi‑Fi 开关保持开启**。想换个网络，长按磁贴就能从列表里选，不用先把 Wi‑Fi 关掉再打开。
 
@@ -18,7 +18,7 @@
 
 四项默认开启。关闭总开关会暂停所有增强，但保留分项选择。「外观」可选跟随系统、浅色或深色。点右上角的问号可以查看使用说明。
 
-当前源码已接入 RedSTAR 管理器 v1 协议（上方旧版 APK 不含此接口）。安装同签名管理器后可以直接修改上述选项，沿用原有配置与刷新通知。可在「更多 → 显示桌面图标」隐藏或恢复图标；隐藏后仍可从 RedSTAR 或 LSPosed 的模块设置打开。其他签名无法经管理接口读写，原宿主接口保持只读。
+从 v1.2.0 开始，可以在同签名的 RedSTAR 管理器里直接修改上述选项。管理器与独立设置共用同一份配置。在「更多 → 显示桌面图标」中可以隐藏或恢复图标；隐藏后仍可从 RedSTAR 或 LSPosed 的模块设置打开。其他签名无法经管理接口读写，原宿主接口保持只读。
 
 ## 手势怎么用
 
@@ -34,11 +34,11 @@
 
 ## 手动断开后，什么时候会再连接？
 
-当前源码开启「断开后不自动重连」时，点已连接的网络会让系统暂停选择**这个网络**。WLAN 列表和网络详情显示「已手动断开，自动连接暂停至下次手动连接」。Wi‑Fi 保持开启，其他已保存网络照常可用。
+开启「断开后不自动重连」后，手动断开只会暂停**当前网络**的自动连接。WLAN 列表和网络详情显示「已手动断开，自动连接暂停至下次手动连接」。Wi‑Fi 保持开启，其他已保存网络照常可用。
 
 - **恢复连接**：在「设置 → WLAN」或控制中心的 WLAN 面板点该网络。系统会在手动连接时解除暂停，不需要改动「自动连接」开关。原本关闭自动连接的网络只显示「已手动断开」，重连后仍保持关闭。
 - **关闭此项**：以后的断开操作不再暂停自动连接。之前已暂停的网络仍可手动连接，即使停用模块也不需要修改开关。
-- **从旧版升级**：上方 v1.1.0 发布版会直接关闭「自动连接」。新版无法区分旧版改动和你主动关闭的开关，不会擅自打开。需要时请在对应网络详情里手动开启一次。
+- **从旧版升级**：v1.1.0 及更早版本可能已关闭「自动连接」。新版无法区分旧版改动和你主动关闭的开关，不会擅自打开。需要时请在对应网络详情里手动开启一次。
 
 ## 安装与启用
 
